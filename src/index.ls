@@ -432,8 +432,8 @@ do ->
     start-timeline t
 
   # ---------------------------------------------------------------- 接上 lotion.player ( 自己播放時 )
-  # 只聽 player 的公開事件 ( play / pause / time / wait / loop / rate / speed / mute ), 不改寫它的方法.
-  # 唯一的攔截是包住 init, 用來取得頁面上建立的 player
+  # 只聽 player 的公開事件 ( play / pause / seek / wait / loop / rate / speed / mute ), 不改寫它的方法.
+  # player 由 lotion.players 與 lotion.player.on('create') 取得 ( lotion 0.14 起; 較舊的版本包住 init )
   players = []
   # 作品有聲音 ( 排了時間軸或播過聲音 ) 時打開 player 的靜音按鈕 ( lotion 0.13 起 )
   audible = ->
@@ -450,7 +450,8 @@ do ->
   rate-of = (p) ->
     r = (if typeof(p.rate) == \function => +p.rate! else 1) * (if typeof(p.speed) == \function => +p.speed! else 1)
     if isFinite(r) and r > 0 => r else undefined
-  attach = (p) ->
+  # seek: player 會送出 seek 事件 ( lotion 0.14 起 ), 跳轉由它判斷; 否則從 time 的時間差推斷
+  attach = (p, seek) ->
     if p.__sound or typeof(p.on) != \function => return
     p.__sound = true
     players.push p
@@ -458,33 +459,45 @@ do ->
     live = -> !S.external and p.started
     sync-wait = -> if live! => set-wait waiting(p), {t: p.t, playing: p.playing}
     sync = -> if live! => S.transport {playing: p.playing, t: p.t, rate: rate-of(p)}
+    jump = -> if live! and p.playing => S.transport {playing: true, t: p.t, force: true, rate: rate-of(p)}
     # 狀態改變後檢查等待的開始與結束 ( 再更新播放狀態 )
     p[\on] \wait, sync-wait
     p[\on] \loop, sync-wait
     for n in <[play pause]> => p[\on] n, -> sync-wait!; sync!
     for n in <[rate speed]> => p[\on] n, sync
-    # time 每一幀都送出, 在 player 更新等待之前: 拖曳 ( 跳動 > 0.3 秒或往回 ) 等這一步做完 ( microtask ) 再重新排程,
-    # 讓同一步裡進入的等待先生效 ( 循環等待中接回時 transport 會略過 )
-    last = p.t
-    p[\on] \time, (t) ->
-      prev = last
-      last := t
-      sync-wait!
-      if !live! or !p.playing or !(t < prev - 0.01 or t - prev > 0.3) => return
-      Promise.resolve!then -> if live! and p.playing => S.transport {playing: true, t: p.t, force: true, rate: rate-of(p)}
+    # 播放中被拖到別處或循環接回: 重新排程 ( 循環等待中接回時 transport 會略過 ).
+    # seek 在 player 更新等待之後送出. play() 原地重畫一次 ( 時間沒變 ) 不算
+    if seek
+      p[\on] \seek, (o) -> if o.jump and Math.abs(o.t - o.prev) > 0.001 => jump!
+    else
+      # time 每一幀都送出, 在 player 更新等待之前: 跳動 > 0.3 秒或往回時, 等這一步做完 ( microtask ) 再重新排程,
+      # 讓同一步裡進入的等待先生效
+      last = p.t
+      p[\on] \time, (t) ->
+        prev = last
+        last := t
+        sync-wait!
+        if !live! or !p.playing or !(t < prev - 0.01 or t - prev > 0.3) => return
+        Promise.resolve!then jump
     # 讀者的靜音: 調主音量. 外部時鐘 ( S.external ) 由外層自己處理
     mute = (v) -> if !S.external => S.volume \master, (if v => 0 else 1), 0.1
     p[\on] \mute, mute
     if p.muted => mute true
   hook = (L) ->
     if !L or !L.player or L.player.__sound => return
+    L.player.__sound = true
+    # lotion 0.14 起: 已建立的 player ( lotion.players ) 與之後建立的 ( player.on('create') )
+    if typeof(L.player.on) == \function
+      for p in (L.players or []) => attach p, true
+      L.player[\on] \create, (p) -> attach p, true
+      return
+    # 較舊的版本: 包住 init 取得 player
     P = L.player.prototype
     init = P.init
     P.init = ->
       r = init.apply @, arguments
       attach @
       r
-    L.player.__sound = true
   if window.lotion => hook window.lotion
   else
     # lotion 可能在本檔之後才載入: 等 DOMContentLoaded 再試

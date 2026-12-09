@@ -24,7 +24,7 @@
     const S = window.sfx;
     </script>
 
-頁面上有 `lotion.player` 時會自動接上，不用另外接。sfx 只聽 player 的公開事件 ( `play`、`pause`、`time`、`wait`、`loop`、`rate`、`speed`、`mute` )，不改寫它的方法：
+頁面上有 `lotion.player` 時會自動接上，不用另外接。sfx 只聽 player 的公開事件 ( `play`、`pause`、`seek`、`wait`、`loop`、`rate`、`speed`、`mute` )，不改寫它的方法 ( lotion 0.14 起由 `lotion.players` 與 `lotion.player.on('create')` 找到 player )：
 
  - 播放、暫停、拖曳、循環區段與等待：時間軸跟著同步。
  - 倍速：聲音的速率是作品的速率 `p.rate()` 乘上讀者的倍速 `p.speed()` ( lotion 0.13 起 )。

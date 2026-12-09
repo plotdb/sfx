@@ -853,8 +853,8 @@
         return undefined;
       }
     };
-    attach = function(p){
-      var live, syncWait, sync, i$, ref$, len$, n, last, mute;
+    attach = function(p, seek){
+      var live, syncWait, sync, jump, i$, ref$, len$, n, last, mute;
       if (p.__sound || typeof p.on !== 'function') {
         return;
       }
@@ -883,6 +883,16 @@
           });
         }
       };
+      jump = function(){
+        if (live() && p.playing) {
+          return S.transport({
+            playing: true,
+            t: p.t,
+            force: true,
+            rate: rateOf(p)
+          });
+        }
+      };
       p['on']('wait', syncWait);
       p['on']('loop', syncWait);
       for (i$ = 0, len$ = (ref$ = ['play', 'pause']).length; i$ < len$; ++i$) {
@@ -893,26 +903,25 @@
         n = ref$[i$];
         p['on'](n, sync);
       }
-      last = p.t;
-      p['on']('time', function(t){
-        var prev;
-        prev = last;
-        last = t;
-        syncWait();
-        if (!live() || !p.playing || !(t < prev - 0.01 || t - prev > 0.3)) {
-          return;
-        }
-        return Promise.resolve().then(function(){
-          if (live() && p.playing) {
-            return S.transport({
-              playing: true,
-              t: p.t,
-              force: true,
-              rate: rateOf(p)
-            });
+      if (seek) {
+        p['on']('seek', function(o){
+          if (o.jump && Math.abs(o.t - o.prev) > 0.001) {
+            return jump();
           }
         });
-      });
+      } else {
+        last = p.t;
+        p['on']('time', function(t){
+          var prev;
+          prev = last;
+          last = t;
+          syncWait();
+          if (!live() || !p.playing || !(t < prev - 0.01 || t - prev > 0.3)) {
+            return;
+          }
+          return Promise.resolve().then(jump);
+        });
+      }
       mute = function(v){
         if (!S.external) {
           return S.volume('master', v ? 0 : 1, 0.1);
@@ -928,19 +937,29 @@
       }
     };
     hook = function(L){
-      var P, init;
+      var i$, ref$, len$, p, P, init;
       if (!L || !L.player || L.player.__sound) {
+        return;
+      }
+      L.player.__sound = true;
+      if (typeof L.player.on === 'function') {
+        for (i$ = 0, len$ = (ref$ = L.players || []).length; i$ < len$; ++i$) {
+          p = ref$[i$];
+          attach(p, true);
+        }
+        L.player['on']('create', function(p){
+          return attach(p, true);
+        });
         return;
       }
       P = L.player.prototype;
       init = P.init;
-      P.init = function(){
+      return P.init = function(){
         var r;
         r = init.apply(this, arguments);
         attach(this);
         return r;
       };
-      return L.player.__sound = true;
     };
     if (window.lotion) {
       hook(window.lotion);
