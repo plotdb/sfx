@@ -1,5 +1,15 @@
 # Change Logs
 
+## v0.0.7
+
+ - feature: 接上 lotion 0.13 的讀者倍速與靜音
+   - 聲音的速率改為作品的速率 `p.rate()` × 讀者的倍速 `p.speed()`, 改變時重新排程 ( 原本不跟 player 的速率 )
+   - 讀者靜音 ( `mute` 事件 ) 時主音量降到 0; 外部時鐘 ( `S.external` ) 時不處理, 由外層決定
+   - 作品有聲音 ( 排了時間軸、`S.play`、`S.hold` ) 時打開 player 的靜音按鈕 ( `p.control('mute')` )
+ - tweak: 只聽 lotion.player 的公開事件, 不再改寫 `_play`、`_seek`、`fire`. player 由 `lotion.players` 與
+   `lotion.player.on('create')` 取得, 跳轉看 `seek` 事件 ( lotion 0.14 起 ); 較舊的版本包住 `init` 取得 player,
+   從 `time` 的時間差判斷跳轉. lotion 0.12 照常可用 ( 沒有倍速與靜音 )
+
 ## v0.0.6
 
  - feature: 等待與事件聲音 ( 見 README > 等待 ). 書停下來等讀者 ( 書自己的循環區段 `p.loop(a, b)` ) 時, 時間軸聲音壓低,
