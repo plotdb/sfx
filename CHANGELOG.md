@@ -1,6 +1,6 @@
 # Change Logs
 
-## master
+## v0.0.7
 
  - feature: 接上 lotion 0.13 的讀者倍速與靜音
    - 聲音的速率改為作品的速率 `p.rate()` × 讀者的倍速 `p.speed()`, 改變時重新排程 ( 原本不跟 player 的速率 )
