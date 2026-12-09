@@ -5,7 +5,7 @@
 #  - 指令式 ( 互動 ): 立即播放, 與時間軸無關. sfx.play / sfx.stop / sfx.music / sfx.volume
 #
 # 時間軸由誰驅動:
-#  - 頁面上的 lotion.player: 自動攔截 play / pause / seek
+#  - 頁面上的 lotion.player: 自動接上, 聽它的播放、時間、等待、倍速與靜音事件
 #  - 外部時鐘 ( 例如外層頁面經 postMessage 控制 iframe 裡的動畫 ): 呼叫 sfx.transport({playing, t, from: <名稱>}),
 #    帶 from 之後忽略 player
 #
@@ -195,6 +195,7 @@ do ->
     v = voice name, opt
     if !v => return null
     v.manual = true
+    audible!
     stop: (fade) -> stop-voice v, fade
     fade: (to, dur = 0.5) ->
       now = ctx.currentTime
@@ -228,6 +229,7 @@ do ->
   S.timeline = (items = [], opt = {}) ->
     if opt.duck? => S.duck.level = +opt.duck
     if opt.duckFade? => S.duck.fade = +opt.duckFade
+    if items.length => audible!
     S.items = items.map (it, k) ->
       it = {} <<< it
       if Array.isArray(it.sound) or it.vary
@@ -399,6 +401,7 @@ do ->
   # 指令式事件聲音 ( 例如在 p.at 的回呼裡 ): 播到等待結束或讀者暫停時淡出. opt 同 hold 項目 ( loop, every, gain, fadeIn, fadeOut, bus, rate )
   S.hold = (name, opt = {}) ->
     S.resume!
+    audible!
     h = start-hold({} <<< opt <<< {sound: name})
     stop: (fade) -> stop-hold h, fade
     voices: h.voices
@@ -428,38 +431,58 @@ do ->
     stop-timeline!
     start-timeline t
 
-  # ---------------------------------------------------------------- 攔截 lotion.player ( 自己播放時 )
+  # ---------------------------------------------------------------- 接上 lotion.player ( 自己播放時 )
+  # 只聽 player 的公開事件 ( play / pause / time / wait / loop / rate / speed / mute ), 不改寫它的方法.
+  # 唯一的攔截是包住 init, 用來取得頁面上建立的 player
+  players = []
+  # 作品有聲音 ( 排了時間軸或播過聲音 ) 時打開 player 的靜音按鈕 ( lotion 0.13 起 )
+  audible = ->
+    if S.audible => return
+    S.audible = true
+    for p in players => show-mute p
+  show-mute = (p) -> if typeof(p.control) == \function => p.control \mute
+  # 書是否在等待: player 有 waiting 時以它為準; 否則書自己的循環區段生效、播放中且時間在區段內即算
+  # ( 分不出書自己暫停與讀者暫停, 暫停一律不算 )
+  waiting = (p) ->
+    if \waiting of p => return p.waiting
+    if p.span and p.playing and p.t >= p.span.0 - EPS and p.t <= p.span.1 + EPS => {kind: \loop, span: p.span} else null
+  # 音訊速率: 作品的速率 × 讀者的倍速 ( lotion 0.13 起 ). 倒播沒有對應的聲音, 不改
+  rate-of = (p) ->
+    r = (if typeof(p.rate) == \function => +p.rate! else 1) * (if typeof(p.speed) == \function => +p.speed! else 1)
+    if isFinite(r) and r > 0 => r else undefined
+  attach = (p) ->
+    if p.__sound or typeof(p.on) != \function => return
+    p.__sound = true
+    players.push p
+    if S.audible => show-mute p
+    live = -> !S.external and p.started
+    sync-wait = -> if live! => set-wait waiting(p), {t: p.t, playing: p.playing}
+    sync = -> if live! => S.transport {playing: p.playing, t: p.t, rate: rate-of(p)}
+    # 狀態改變後檢查等待的開始與結束 ( 再更新播放狀態 )
+    p[\on] \wait, sync-wait
+    p[\on] \loop, sync-wait
+    for n in <[play pause]> => p[\on] n, -> sync-wait!; sync!
+    for n in <[rate speed]> => p[\on] n, sync
+    # time 每一幀都送出, 在 player 更新等待之前: 拖曳 ( 跳動 > 0.3 秒或往回 ) 等這一步做完 ( microtask ) 再重新排程,
+    # 讓同一步裡進入的等待先生效 ( 循環等待中接回時 transport 會略過 )
+    last = p.t
+    p[\on] \time, (t) ->
+      prev = last
+      last := t
+      sync-wait!
+      if !live! or !p.playing or !(t < prev - 0.01 or t - prev > 0.3) => return
+      Promise.resolve!then -> if live! and p.playing => S.transport {playing: true, t: p.t, force: true, rate: rate-of(p)}
+    # 讀者的靜音: 調主音量. 外部時鐘 ( S.external ) 由外層自己處理
+    mute = (v) -> if !S.external => S.volume \master, (if v => 0 else 1), 0.1
+    p[\on] \mute, mute
+    if p.muted => mute true
   hook = (L) ->
     if !L or !L.player or L.player.__sound => return
     P = L.player.prototype
-    # 實際改變播放狀態的是 _play ( lotion 0.9 起; play 與讀者的 toggle 都經過它 ); 較舊的版本攔截 play
-    pk = if P._play => \_play else \play
-    play = P[pk]
-    fire = P.fire
-    # lotion 0.9 起所有跳轉 ( seek、循環區段接回 ) 都經過 _seek; 較舊的版本只有 seek
-    sk = if P._seek => \_seek else \seek
-    seek = P[sk]
-    # 書是否在等待: player 有 waiting 時以它為準; 否則書自己的循環區段生效、播放中且時間在區段內即算
-    # ( 分不出書自己暫停與讀者暫停, 暫停一律不算 )
-    waiting = (p) ->
-      if \waiting of p => return p.waiting
-      if p.span and p.playing and p.t >= p.span.0 - EPS and p.t <= p.span.1 + EPS => {kind: \loop, span: p.span} else null
-    P[pk] = (go = true) ->
-      r = play.apply @, arguments
-      if !S.external => S.transport {playing: @playing, t: @t}
-      r
-    P[sk] = (t) ->
-      last = @t
-      r = seek.apply @, arguments
-      if !S.external and @started
-        # 播放中被拖到別處 ( 跳動 > 0.3 秒或往回 ): 重新排程 ( 循環等待中接回時 transport 會略過 )
-        if @playing and (@t < last - 0.01 or @t - last > 0.3) => S.transport {playing: true, t: @t, force: true}
-        if !@playing and S.playing => S.transport {playing: false, t: @t}
-      r
-    # 循環區段的設定與取消、播放 / 暫停、時間前進時檢查等待的開始與結束
-    P.fire = (name, v) ->
-      r = fire.apply @, arguments
-      if !S.external and @started and name in <[wait loop play pause time]> => set-wait waiting(@), {t: @t, playing: @playing}
+    init = P.init
+    P.init = ->
+      r = init.apply @, arguments
+      attach @
       r
     L.player.__sound = true
   if window.lotion => hook window.lotion

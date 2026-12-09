@@ -1,6 +1,6 @@
 (function(){
   (function(){
-    var SR, S, ctx, bus, isBuffer, peaks, voice, mediaVoice, stopVoice, jitter, currentMusic, stopTimeline, spanOf, startTimeline, held, EPS, normWait, sameWait, inLoop, holdMatch, startHold, stopHold, position, adopt, resumeBeds, enterWait, leaveWait, setWait, hook, NOTES, rng, make, coef, biquad, biquadTv, noise, env, pan, synth, place, partial, fadeOut, wander, glideOsc, COMB, ALLPASS, reverb, glide, grain, pick, bubble, SURFACE, pink, formantVoice, mix, ease, bar, CHORDS, string, metal, ring, gauss, KIT, VEL, parseScore, TWINKLE, resample, wrap, k, PARAMS, name, spec, v, SEMI, NAMES, transpose;
+    var SR, S, ctx, bus, isBuffer, peaks, voice, mediaVoice, stopVoice, jitter, currentMusic, stopTimeline, spanOf, startTimeline, held, EPS, normWait, sameWait, inLoop, holdMatch, startHold, stopHold, position, adopt, resumeBeds, enterWait, leaveWait, setWait, players, audible, showMute, waiting, rateOf, attach, hook, NOTES, rng, make, coef, biquad, biquadTv, noise, env, pan, synth, place, partial, fadeOut, wander, glideOsc, COMB, ALLPASS, reverb, glide, grain, pick, bubble, SURFACE, pink, formantVoice, mix, ease, bar, CHORDS, string, metal, ring, gauss, KIT, VEL, parseScore, TWINKLE, resample, wrap, k, PARAMS, name, spec, v, SEMI, NAMES, transpose;
     if (typeof window !== 'undefined' && window.sfx) {
       return;
     }
@@ -334,6 +334,7 @@
         return null;
       }
       v.manual = true;
+      audible();
       return {
         stop: function(fade){
           return stopVoice(v, fade);
@@ -392,6 +393,9 @@
       }
       if (opt.duckFade != null) {
         S.duck.fade = +opt.duckFade;
+      }
+      if (items.length) {
+        audible();
       }
       S.items = items.map(function(it, k){
         var h, j;
@@ -749,6 +753,7 @@
       var h, ref$;
       opt == null && (opt = {});
       S.resume();
+      audible();
       h = startHold((ref$ = import$({}, opt), ref$.sound = name, ref$));
       return {
         stop: function(fade){
@@ -808,72 +813,131 @@
       stopTimeline();
       return startTimeline(t);
     };
+    players = [];
+    audible = function(){
+      var i$, ref$, len$, p, results$ = [];
+      if (S.audible) {
+        return;
+      }
+      S.audible = true;
+      for (i$ = 0, len$ = (ref$ = players).length; i$ < len$; ++i$) {
+        p = ref$[i$];
+        results$.push(showMute(p));
+      }
+      return results$;
+    };
+    showMute = function(p){
+      if (typeof p.control === 'function') {
+        return p.control('mute');
+      }
+    };
+    waiting = function(p){
+      if ('waiting' in p) {
+        return p.waiting;
+      }
+      if (p.span && p.playing && p.t >= p.span[0] - EPS && p.t <= p.span[1] + EPS) {
+        return {
+          kind: 'loop',
+          span: p.span
+        };
+      } else {
+        return null;
+      }
+    };
+    rateOf = function(p){
+      var r;
+      r = (typeof p.rate === 'function' ? +p.rate() : 1) * (typeof p.speed === 'function' ? +p.speed() : 1);
+      if (isFinite(r) && r > 0) {
+        return r;
+      } else {
+        return undefined;
+      }
+    };
+    attach = function(p){
+      var live, syncWait, sync, i$, ref$, len$, n, last, mute;
+      if (p.__sound || typeof p.on !== 'function') {
+        return;
+      }
+      p.__sound = true;
+      players.push(p);
+      if (S.audible) {
+        showMute(p);
+      }
+      live = function(){
+        return !S.external && p.started;
+      };
+      syncWait = function(){
+        if (live()) {
+          return setWait(waiting(p), {
+            t: p.t,
+            playing: p.playing
+          });
+        }
+      };
+      sync = function(){
+        if (live()) {
+          return S.transport({
+            playing: p.playing,
+            t: p.t,
+            rate: rateOf(p)
+          });
+        }
+      };
+      p['on']('wait', syncWait);
+      p['on']('loop', syncWait);
+      for (i$ = 0, len$ = (ref$ = ['play', 'pause']).length; i$ < len$; ++i$) {
+        n = ref$[i$];
+        p['on'](n, fn$);
+      }
+      for (i$ = 0, len$ = (ref$ = ['rate', 'speed']).length; i$ < len$; ++i$) {
+        n = ref$[i$];
+        p['on'](n, sync);
+      }
+      last = p.t;
+      p['on']('time', function(t){
+        var prev;
+        prev = last;
+        last = t;
+        syncWait();
+        if (!live() || !p.playing || !(t < prev - 0.01 || t - prev > 0.3)) {
+          return;
+        }
+        return Promise.resolve().then(function(){
+          if (live() && p.playing) {
+            return S.transport({
+              playing: true,
+              t: p.t,
+              force: true,
+              rate: rateOf(p)
+            });
+          }
+        });
+      });
+      mute = function(v){
+        if (!S.external) {
+          return S.volume('master', v ? 0 : 1, 0.1);
+        }
+      };
+      p['on']('mute', mute);
+      if (p.muted) {
+        return mute(true);
+      }
+      function fn$(){
+        syncWait();
+        return sync();
+      }
+    };
     hook = function(L){
-      var P, pk, play, fire, sk, seek, waiting;
+      var P, init;
       if (!L || !L.player || L.player.__sound) {
         return;
       }
       P = L.player.prototype;
-      pk = P._play ? '_play' : 'play';
-      play = P[pk];
-      fire = P.fire;
-      sk = P._seek ? '_seek' : 'seek';
-      seek = P[sk];
-      waiting = function(p){
-        if ('waiting' in p) {
-          return p.waiting;
-        }
-        if (p.span && p.playing && p.t >= p.span[0] - EPS && p.t <= p.span[1] + EPS) {
-          return {
-            kind: 'loop',
-            span: p.span
-          };
-        } else {
-          return null;
-        }
-      };
-      P[pk] = function(go){
+      init = P.init;
+      P.init = function(){
         var r;
-        go == null && (go = true);
-        r = play.apply(this, arguments);
-        if (!S.external) {
-          S.transport({
-            playing: this.playing,
-            t: this.t
-          });
-        }
-        return r;
-      };
-      P[sk] = function(t){
-        var last, r;
-        last = this.t;
-        r = seek.apply(this, arguments);
-        if (!S.external && this.started) {
-          if (this.playing && (this.t < last - 0.01 || this.t - last > 0.3)) {
-            S.transport({
-              playing: true,
-              t: this.t,
-              force: true
-            });
-          }
-          if (!this.playing && S.playing) {
-            S.transport({
-              playing: false,
-              t: this.t
-            });
-          }
-        }
-        return r;
-      };
-      P.fire = function(name, v){
-        var r;
-        r = fire.apply(this, arguments);
-        if (!S.external && this.started && (name === 'wait' || name === 'loop' || name === 'play' || name === 'pause' || name === 'time')) {
-          setWait(waiting(this), {
-            t: this.t,
-            playing: this.playing
-          });
-        }
+        r = init.apply(this, arguments);
+        attach(this);
         return r;
       };
       return L.player.__sound = true;
